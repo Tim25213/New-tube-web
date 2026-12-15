@@ -1,7 +1,7 @@
 // Ad-free playback: asks YouTube for the raw streams (app clients that need no
 // extra tokens), builds a DASH manifest and plays it with Shaka through your Worker.
 // Falls back to a single 360p file, then to YouTube's embed player.
-import { yt, proxied, sponsorSegments, LS, workerUrl } from "./api.js?v=5";
+import { yt, proxied, sponsorSegments, LS, workerUrl, workerVersion, verAtLeast, statsPing, auth } from "./api.js?v=6";
 
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -125,8 +125,11 @@ export async function mountPlayer(box, id, meta, { onSkip, onMode } = {}) {
     onMode && onMode("embed", why);
   };
 
-  // Order of players: native HLS (Apple) -> Shaka DASH -> YouTube embed.
-  const first = await getPlayerResponse(id, nativeHls ? ["ios", "vr"] : ["vr", "ios"]);
+  // Order of players: native HLS (Apple, needs Worker 1.1+) -> Shaka DASH -> 360p file -> YouTube embed.
+  const wv = await workerVersion();
+  ctl.workerVersion = wv;
+  const useHls = nativeHls && verAtLeast(wv, "1.1.0");
+  const first = await getPlayerResponse(id, useHls ? ["ios", "vr"] : ["vr", "ios"]);
   const pr = first.pr;
   ctl.pr = pr; ctl.errors = first.errors;
   if (!pr || !pr.streamingData || (pr.videoDetails && pr.videoDetails.isLive)) {
@@ -200,16 +203,18 @@ export async function mountPlayer(box, id, meta, { onSkip, onMode } = {}) {
 
   // Steps to try, in order. If one fails or freezes, the next one picks up at the same spot.
   const steps = [];
-  if (nativeHls && pr.streamingData.hlsManifestUrl) steps.push({ name: "hls", run: (at) => playHls(pr.streamingData.hlsManifestUrl, at) });
+  if (useHls && pr.streamingData.hlsManifestUrl) steps.push({ name: "hls", run: (at) => playHls(pr.streamingData.hlsManifestUrl, at) });
   steps.push({ name: "dash", run: async (at) => {
     let sd = pr.streamingData;
-    if (steps.length > 1 || ctl.errors.length) {
+    if (step > 0 || ctl.errors.length) {
       // Fresh addresses from the VR app client (its streams don't get cut off).
       const fresh = await getPlayerResponse(id, ["vr", "ios"]).catch(() => null);
       if (fresh && fresh.pr && fresh.pr.streamingData) sd = fresh.pr.streamingData;
     }
+    ctl._sd = sd;
     return playDash(sd, at);
   } });
+  steps.push({ name: "360p", run: (at) => progressive(ctl._sd || pr.streamingData, at) });
   let step = -1, recovering = false;
   const next = async (at, why) => {
     step++;
@@ -225,6 +230,30 @@ export async function mountPlayer(box, id, meta, { onSkip, onMode } = {}) {
     await next(at, why);
     recovering = false;
   };
+
+  // After 10 seconds of real playback, record the watch on your YouTube account (Worker 1.2+).
+  let reported = false;
+  const report = async () => {
+    if (reported || !auth.signedIn || !verAtLeast(wv, "1.2.0")) return;
+    reported = true;
+    try {
+      const tp = await yt("player", { videoId: id, contentCheckOk: true, racyCheckOk: true }, { client: "tv", withAuth: true });
+      const pt = tp && tp.playbackTracking;
+      const base = pt && pt.videostatsPlaybackUrl && pt.videostatsPlaybackUrl.baseUrl;
+      if (!base) return;
+      const cpn = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"[b & 63]).join("");
+      const u = new URL(base); u.searchParams.set("ver", "2"); u.searchParams.set("cpn", cpn);
+      ctl.historyOk = await statsPing(u.toString());
+      const wt = pt.videostatsWatchtimeUrl && pt.videostatsWatchtimeUrl.baseUrl;
+      if (wt) {
+        const w = new URL(wt); const t = Math.floor(video.currentTime || 10).toString();
+        for (const [k, v] of [["ver", "2"], ["cpn", cpn], ["st", "0"], ["et", t], ["cmt", t], ["len", String(dur || 0)]]) w.searchParams.set(k, v);
+        statsPing(w.toString()).catch(() => {});
+      }
+    } catch (e) { console.warn("history", e); }
+  };
+  let played = 0;
+  video.addEventListener("timeupdate", () => { if (!video.paused && ++played > 40) report(); });
 
   // Watchdog: playing, but the time hasn't moved for 8 seconds = stuck.
   let lastT = -1, stuck = 0;

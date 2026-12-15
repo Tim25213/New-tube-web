@@ -6,13 +6,14 @@
 //   POST /oauth/device, /oauth/token, /oauth/refresh -> Google's TV sign-in (code flow)
 //   GET  /vp?u=<googlevideo url>           -> video bytes (with Range), so playback is ad-free
 //   GET  /hls?u=<googlevideo m3u8 url>      -> HLS playlist with every address pointed back here (iPhone's own player)
+//   GET  /stats?u=<youtube stats url>       -> marks a video as watched on your account, so recommendations update
 // It keeps nothing: tokens live in your browser and are only passed through.
 //
 // Optional settings (Worker > Settings > Variables):
 //   ALLOWED_ORIGINS  e.g. "https://yourname.github.io" (comma-separated). Strongly recommended.
 //   TV_CLIENT_ID / TV_CLIENT_SECRET  override the YouTube TV sign-in client.
 
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 const YT = "https://www.youtube.com/youtubei/v1/";
 
 const CLIENTS = {
@@ -82,6 +83,7 @@ export default {
       if (path === "/") return json({ ok: true, name: "newtube-web-backend", version: VERSION }, 200, cors);
       if (path === "/vp") return await proxyVideo(req, url, cors);
       if (path === "/hls") return await proxyHls(url, cors);
+      if (path === "/stats") return await proxyStats(req, url, cors);
       if (path.startsWith("/yt/") && req.method === "POST") return await innertube(req, url, path.slice(4), cors);
       if (path === "/oauth/device" && req.method === "POST") return await oauthDevice(env, cors);
       if (path === "/oauth/token" && req.method === "POST") return await oauthToken(req, env, cors);
@@ -142,6 +144,19 @@ async function proxyVideo(req, url, cors) {
   }
   out.set("Cache-Control", "private, max-age=3600");
   return new Response(r.body, { status: r.status, headers: out });
+}
+
+async function proxyStats(req, url, cors) {
+  let t;
+  try { t = new URL(url.searchParams.get("u") || ""); } catch (_) { return json({ error: "bad_url" }, 400, cors); }
+  if (t.protocol !== "https:" || !["s.youtube.com", "www.youtube.com"].includes(t.hostname) || !t.pathname.startsWith("/api/stats/")) {
+    return json({ error: "not_allowed" }, 400, cors);
+  }
+  const headers = { "User-Agent": CLIENTS.tv.ua, Cookie: CONSENT };
+  const auth = req.headers.get("Authorization");
+  if (auth && /^Bearer [\w.\-~+/=]+$/.test(auth)) headers.Authorization = auth;
+  const r = await fetch(t.toString(), { headers });
+  return json({ ok: r.ok, status: r.status }, 200, cors);
 }
 
 async function proxyHls(url, cors) {

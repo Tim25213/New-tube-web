@@ -1,7 +1,7 @@
-import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale } from "./api.js?v=5";
-import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=5";
-import { mountPlayer, getPlayerResponse } from "./player.js?v=5";
-import { downloadOptions, downloadVideo } from "./download.js?v=5";
+import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast } from "./api.js?v=6";
+import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=6";
+import { mountPlayer, getPlayerResponse } from "./player.js?v=6";
+import { downloadOptions, downloadVideo } from "./download.js?v=6";
 
 {
 const $ = (s, el = document) => el.querySelector(s);
@@ -24,6 +24,7 @@ const I = {
   dl: '<svg viewBox="0 0 24 24"><path d="M12 3.5v12M7.5 11 12 15.5 16.5 11M5 19.5h14"/></svg>',
   vol: '<svg viewBox="0 0 24 24"><path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>',
   mute: '<svg viewBox="0 0 24 24"><path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/></svg>',
   x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   yt: '<svg viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M9.5 5.5H6A1.5 1.5 0 0 0 4.5 7v11A1.5 1.5 0 0 0 6 19.5h11a1.5 1.5 0 0 0 1.5-1.5v-3.5"/></svg>',
 };
@@ -176,47 +177,98 @@ function pruneGeneric(node, depth = 0) {
   return node;
 }
 
-async function homeItems() {
-  if (auth.signedIn) {
-    for (const client of ["tv", "web"]) {
-      try {
-        const d = await yt("browse", { browseId: "FEwhat_to_watch" }, { client, withAuth: true });
-        const r = collectItems(pruneGeneric(d));
-        if (r.items.filter((i) => i.type === "video").length >= 4) return { ...r, client, withAuth: true };
-      } catch (e) { if (e.status === 401) throw e; console.warn("home", client, e); }
-    }
-  }
-  for (const client of ["tv", "web"]) {
+// ---------- "For you": a fresh mix every time ----------
+// 1. YouTube's own home for your account (generic rows removed)
+// 2. "Up next" picks for videos you watched recently (changes every time you watch something)
+// 3. New uploads from your subscriptions
+// Videos you've already watched are left out, and channels you've never watched or
+// subscribed to are capped so they can't take over the feed.
+const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+function tasteProfile() {
+  const hist = store.list("history"), subs = store.list("subs");
+  const ids = new Set(), names = new Set();
+  for (const s of subs) { if (s.id) ids.add(s.id); if (s.title) names.add(s.title.toLowerCase()); }
+  for (const h of hist) { if (h.channelId) ids.add(h.channelId); if (h.channel) names.add(h.channel.toLowerCase()); }
+  // Counts as watched: most of it seen, or opened more than a day ago.
+  const watched = new Set(hist.filter((h) => !h.seconds || LS.get("pos." + h.id, 0) / h.seconds > 0.6 || Date.now() - (h.at || 0) > 864e5).map((h) => h.id));
+  return {
+    known: (v) => (v.channelId && ids.has(v.channelId)) || (v.channel && names.has(v.channel.toLowerCase())),
+    watched: (v) => watched.has(v.id),
+  };
+}
+async function youtubeHome() {
+  const tries = auth.signedIn ? [["tv", true], ["web", true], ["tv", false], ["web", false]] : [["tv", false], ["web", false]];
+  for (const [client, withAuth] of tries) {
     try {
-      const d = await yt("browse", { browseId: "FEwhat_to_watch" }, { client });
-      const r = collectItems(d);
-      if (r.items.filter((i) => i.type === "video").length >= 4) return { ...r, client, withAuth: false };
-    } catch (e) { console.warn("home anon", client, e); }
+      const d = await yt("browse", { browseId: "FEwhat_to_watch" }, { client, withAuth });
+      const r = collectItems(pruneGeneric(d));
+      if (r.items.filter((i) => i.type === "video").length >= 4) return { ...r, client, withAuth };
+    } catch (e) { if (e.status === 401) throw e; console.warn("home", client, e); }
   }
-  // Signed out with an empty home: build one from what you watched.
-  const hist = store.list("history").slice(0, 4);
-  if (hist.length) {
-    const lists = await Promise.all(hist.map((h) => yt("next", { videoId: h.id }).then((d) => parseNext(d).related).catch(() => [])));
-    const mixed = [];
-    for (let i = 0; i < 20; i++) for (const l of lists) if (l[i]) mixed.push(l[i]);
-    const watched = new Set(store.list("history").map((h) => h.id));
-    if (mixed.length) return { items: mixed.filter((v) => !watched.has(v.id)), continuation: "" };
+  return { items: [], continuation: "" };
+}
+async function seedVideos() {
+  let seeds = store.list("history").slice(0, 15);
+  if (seeds.length < 4 && auth.signedIn) {
+    try {
+      const d = await yt("browse", { browseId: "FEhistory" }, { client: "tv", withAuth: true });
+      seeds = seeds.concat(collectItems(d).items.filter((i) => i.type === "video").slice(0, 15));
+    } catch (_) { /* fine */ }
   }
+  // Mostly the newest, plus a couple of older ones so it doesn't get stuck on one thing.
+  return [...shuffle(seeds.slice(0, 6)).slice(0, 3), ...shuffle(seeds.slice(6)).slice(0, 2)];
+}
+async function homeItems() {
+  const taste = tasteProfile();
+  const [home, related, subsNew] = await Promise.all([
+    youtubeHome(),
+    seedVideos().then((seeds) => Promise.all(seeds.map((h) => yt("next", { videoId: h.id }).then((d) => parseNext(d).related).catch(() => [])))),
+    auth.signedIn
+      ? yt("browse", { browseId: "FEsubscriptions" }, { client: "tv", withAuth: true }).then((d) => collectItems(d).items).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+  const ok = (v) => v && v.type === "video" && v.id && !taste.watched(v) && !hidden.item(v);
+  const homeKnown = [], homeOther = [];
+  for (const v of home.items.filter(ok)) (taste.known(v) ? homeKnown : homeOther).push(v);
+  // Interleave the up-next lists so each recent video gets a say.
+  const rel = [];
+  for (let i = 0; i < 20; i++) for (const l of related) if (l[i] && ok(l[i])) rel.push(l[i]);
+  const relKnown = rel.filter((v) => taste.known(v)), relOther = rel.filter((v) => !taste.known(v));
+  const subs = shuffle(subsNew.filter(ok).slice(0, 15)).slice(0, 8);
+  const queues = [shuffle(homeKnown), shuffle(relKnown.slice(0, 30)), subs, shuffle(relOther.slice(0, 30)), shuffle(homeOther)];
+  const pattern = [0, 1, 3, 0, 2, 1, 0, 3, 1, 4]; // "other" home picks: about 1 in 10
+  const out = [], seen = new Set();
+  for (let guard = 0; guard < 400 && queues.some((q) => q.length); guard++) {
+    let qi = pattern[guard % pattern.length];
+    if (!queues[qi].length) qi = queues.findIndex((q, i) => q.length && i !== 4) ;
+    if (qi < 0) { if (out.length < 12) qi = 4; else break; }
+    const v = queues[qi].shift();
+    if (v && !seen.has(v.id)) { seen.add(v.id); out.push(v); }
+  }
+  if (out.length) return { items: out, continuation: home.continuation, client: home.client, withAuth: home.withAuth };
   const d = await yt("search", { query: "trending" });
   return { ...collectItems(d), search: true };
+}
+async function moreHome(ctx, token) {
+  const taste = tasteProfile();
+  const r = collectItems(pruneGeneric(await yt("browse", { continuation: token }, { client: ctx.client || "web", withAuth: !!ctx.withAuth })));
+  const vids = r.items.filter((v) => v.type === "video" && !taste.watched(v));
+  const known = vids.filter((v) => taste.known(v)), other = vids.filter((v) => !taste.known(v));
+  return { items: [...known, ...other.slice(0, Math.max(2, Math.ceil(known.length / 2)))], continuation: r.continuation };
 }
 
 function viewHome() {
   const signed = auth.signedIn;
-  view.innerHTML = `<h1 class="large-title">${signed ? "For you" : "Home"}</h1>
+  view.innerHTML = `<div class="title-row"><h1 class="large-title">${signed ? "For you" : "Home"}</h1><button class="pill" id="refresh" aria-label="Refresh">${I.refresh}<span>Refresh</span></button></div>
     ${!signed ? `<div class="banner-cta glass"><p>Sign in with Google to see your own recommendations and subscriptions.</p><button class="btn" id="si">Sign in</button></div>` : ""}
     <div id="feed"></div>`;
   const b = $("#si"); if (b) b.onclick = signIn;
+  $("#refresh").onclick = () => { window.scrollTo({ top: 0 }); cleanup(); viewHome(); };
   let ctx = {};
   cleanup = feed($("#feed"), async () => { const r = await homeItems(); ctx = r; return r; },
     async (token) => {
       if (ctx.search) return collectItems(await yt("search", { continuation: token }));
-      return collectItems(pruneGeneric(await yt("browse", { continuation: token }, { client: ctx.client || "web", withAuth: !!ctx.withAuth })));
+      return moreHome(ctx, token);
     },
     { empty: `<div class="empty"><h2>No recommendations yet</h2><p>Search for something you like and Home fills up from what you watch.</p></div>` });
 }
@@ -350,6 +402,7 @@ async function openDownload(id, title) {
   });
 }
 
+let lastPlayer = null;
 function viewWatch(id) {
   view.innerHTML = `<div class="watch"><div class="watch-main">
       <div class="player" id="player"><div class="spin"><div class="spinner"></div></div></div>
@@ -373,6 +426,7 @@ function viewWatch(id) {
   }).then((c) => {
     if (!alive) { c.destroy(); return; }
     ctl = c;
+    lastPlayer = c;
     const vd = c.pr && c.pr.videoDetails;
     if (vd) {
       meta = { ...meta, title: meta.title || vd.title, channel: meta.channel || vd.author, channelId: meta.channelId || vd.channelId, seconds: Number(vd.lengthSeconds) || 0 };
@@ -865,7 +919,12 @@ async function runDiagnostics() {
     try { log(`✓ ${name}: ${await fn()} (${Math.round(performance.now() - t)} ms)`); }
     catch (e) { log(`✗ ${name}: ${e.message}${e.detail ? " " + JSON.stringify(e.detail).slice(0, 300) : ""}`); }
   };
-  await step("backend", async () => JSON.stringify(await ping()));
+  await step("backend", async () => {
+    const r = await ping();
+    const v = r.version || "?";
+    return JSON.stringify(r) + (verAtLeast(v, "1.2.0") ? "  · up to date" : "  · OLD: update the Worker code (needed for the iPhone player and history sync)");
+  });
+  if (lastPlayer) log(`Last video: ${lastPlayer.mode} player${lastPlayer.historyOk === true ? " · saved to YouTube history" : lastPlayer.historyOk === false ? " · history sync failed" : ""}${lastPlayer.errors && lastPlayer.errors.length ? "\n   " + lastPlayer.errors.join("\n   ") : ""}`);
   await step("search", async () => collectItems(await yt("search", { query: "sintel" })).items.length + " items");
   await step("home (signed out, tv)", async () => collectItems(await yt("browse", { browseId: "FEwhat_to_watch" }, { client: "tv" })).items.length + " items");
   if (auth.signedIn) await step("home (account, tv)", async () => collectItems(await yt("browse", { browseId: "FEwhat_to_watch" }, { client: "tv", withAuth: true })).items.length + " items");

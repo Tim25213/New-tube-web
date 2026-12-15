@@ -119,6 +119,29 @@ export async function ping() {
   return r.json();
 }
 
+// Which Worker version is deployed (checked at most every 10 minutes).
+let _wv = null;
+export async function workerVersion() {
+  if (_wv) return _wv;
+  const c = LS.get("workerVer", null);
+  if (c && c.base === workerUrl() && Date.now() - c.at < 6e5) return (_wv = c.v);
+  try { _wv = (await ping()).version || "1.0.0"; } catch (_) { _wv = "1.0.0"; }
+  LS.set("workerVer", { v: _wv, at: Date.now(), base: workerUrl() });
+  return _wv;
+}
+export function verAtLeast(v, min) {
+  const a = String(v).split(".").map(Number), b = min.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  return true;
+}
+// Tell YouTube you watched something, so your account history and recommendations update.
+export async function statsPing(url) {
+  if (!auth.signedIn) return false;
+  const r = await fetch(workerUrl() + "/stats?u=" + encodeURIComponent(url), { headers: { Authorization: "Bearer " + (await auth.bearer()) } });
+  const j = await r.json().catch(() => ({}));
+  return !!j.ok;
+}
+
 export function proxied(url) {
   return workerUrl() + "/vp?u=" + encodeURIComponent(url);
 }

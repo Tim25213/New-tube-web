@@ -1,7 +1,7 @@
-import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast } from "./api.js?v=6";
-import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=6";
-import { mountPlayer, getPlayerResponse } from "./player.js?v=6";
-import { downloadOptions, downloadVideo } from "./download.js?v=6";
+import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast } from "./api.js?v=7";
+import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=7";
+import { mountPlayer, getPlayerResponse } from "./player.js?v=7";
+import { downloadOptions, downloadVideo } from "./download.js?v=7";
 
 {
 const $ = (s, el = document) => el.querySelector(s);
@@ -420,6 +420,12 @@ function viewWatch(id) {
         n.textContent = why === "live"
           ? "Live streams use YouTube's own player, which may show ads."
           : "Couldn't load the ad-free stream for this video, so YouTube's own player is used (it may show ads).";
+        if (why && why !== "live") {
+          const d = document.createElement("small");
+          d.style.cssText = "display:block;margin-top:6px;opacity:.7;font-size:12px;word-break:break-word";
+          d.textContent = "Why: " + String(why).slice(0, 300);
+          n.append(d);
+        }
         $("#player").after(n);
       }
     },

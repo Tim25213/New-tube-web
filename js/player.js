@@ -1,7 +1,7 @@
 // Ad-free playback: asks YouTube for the raw streams (app clients that need no
 // extra tokens), builds a DASH manifest and plays it with Shaka through your Worker.
 // Falls back to a single 360p file, then to YouTube's embed player.
-import { yt, proxied, sponsorSegments, LS, workerUrl, workerVersion, verAtLeast, statsPing, auth } from "./api.js?v=6";
+import { yt, proxied, sponsorSegments, LS, workerUrl, workerVersion, verAtLeast, statsPing, auth } from "./api.js?v=7";
 
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -121,7 +121,10 @@ export async function mountPlayer(box, id, meta, { onSkip, onMode } = {}) {
     clearInterval(ctl._wd);
     if (ctl.shaka) { try { ctl.shaka.destroy(); } catch (_) {} ctl.shaka = null; }
     try { video.pause(); } catch (_) {}
-    box.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&playsinline=1&rel=0&start=${Math.floor(at || 0)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen title="Video player"></iframe>`;
+    // YouTube's player refuses to load without a referrer (error 153), and this site hides
+    // referrers by default, so this one frame is allowed to send just the site address.
+    const origin = encodeURIComponent(location.origin);
+    box.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&playsinline=1&rel=0&enablejsapi=0&origin=${origin}&widget_referrer=${origin}&start=${Math.floor(at || 0)}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen title="Video player"></iframe>`;
     onMode && onMode("embed", why);
   };
 

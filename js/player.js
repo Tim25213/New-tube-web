@@ -1,7 +1,7 @@
 // Ad-free playback: asks YouTube for the raw streams (app clients that need no
 // extra tokens), builds a DASH manifest and plays it with Shaka through your Worker.
 // Falls back to a single 360p file, then to YouTube's embed player.
-import { yt, proxied, sponsorSegments, LS, workerUrl, workerVersion, verAtLeast, statsPing, auth } from "./api.js?v=8";
+import { yt, proxied, sponsorSegments, LS, workerUrl, workerVersion, verAtLeast, statsPing, auth } from "./api.js?v=9";
 
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -11,20 +11,37 @@ export const nativeHls = (() => {
 })();
 const appleDevice = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent || "");
 
+// YouTube sometimes answers "Sign in to confirm you're not a bot" to the Worker. When that
+// happens, ask again as your signed-in account, then with a fresh visitor id (often a
+// different Cloudflare address), before giving up on that client.
 export async function getPlayerResponse(id, order = ["vr", "ios"]) {
   const errors = [];
+  const isBot = (st) => /LOGIN_REQUIRED|not a bot|confirm you/i.test(`${st.status || ""} ${st.reason || ""}`);
   for (const client of order) {
-    try {
-      const pr = await yt("player", {
-        videoId: id, contentCheckOk: true, racyCheckOk: true,
-        playbackContext: { contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS" } },
-      }, { client });
-      const st = pr.playabilityStatus || {};
-      if (st.status === "OK" && pr.streamingData) return { pr, client, errors };
-      errors.push(`${client}: ${st.status || "?"} ${st.reason || ""}`.trim());
-      if (!errors.pr) errors.pr = pr;
-    } catch (e) {
-      errors.push(`${client}: ${e.message}`);
+    const tries = [{ label: "" }];
+    if (auth.signedIn) tries.push({ label: " (account)", withAuth: true });
+    tries.push({ label: " (retry)", fresh: true }, { label: " (retry 2)", fresh: true });
+    for (let i = 0; i < tries.length; i++) {
+      const t = tries[i];
+      try {
+        const body = {
+          videoId: id, contentCheckOk: true, racyCheckOk: true,
+          playbackContext: { contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS" } },
+        };
+        if (t.fresh) body.visitorData = "";
+        const pr = await yt("player", body, { client, withAuth: !!t.withAuth });
+        const st = pr.playabilityStatus || {};
+        if (st.status === "OK" && pr.streamingData) {
+          if (t.fresh && pr.responseContext && pr.responseContext.visitorData) LS.set("visitor", pr.responseContext.visitorData);
+          return { pr, client: client + t.label, errors };
+        }
+        errors.push(`${client}${t.label}: ${st.status || "?"} ${st.reason || ""}`.trim());
+        if (!errors.pr) errors.pr = pr;
+        if (!isBot(st)) break; // a real problem with the video, retrying won't help
+      } catch (e) {
+        errors.push(`${client}${t.label}: ${e.message}`);
+        if (!t.withAuth) break;
+      }
     }
   }
   return { pr: errors.pr || null, client: null, errors };

@@ -1,7 +1,7 @@
-import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast } from "./api.js?v=7";
-import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=7";
-import { mountPlayer, getPlayerResponse } from "./player.js?v=7";
-import { downloadOptions, downloadVideo } from "./download.js?v=7";
+import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast } from "./api.js?v=8";
+import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=8";
+import { mountPlayer, getPlayerResponse } from "./player.js?v=8";
+import { downloadOptions, downloadVideo } from "./download.js?v=8";
 
 {
 const $ = (s, el = document) => el.querySelector(s);
@@ -521,9 +521,9 @@ function viewWatch(id) {
   };
 
   const qualitySheet = () => {
-    if (!ctl || ctl.mode !== "dash") { toast(ctl && ctl.mode === "embed" ? "Use the player's own settings" : ctl && ctl.mode === "hls" ? "Quality is picked automatically for your connection" : "Only one quality available"); return; }
+    if (!ctl || (ctl.mode !== "dash" && ctl.mode !== "hls")) { toast(ctl && ctl.mode === "embed" ? "Use the player's own settings" : `Only ${ctl && ctl.currentHeight() ? ctl.currentHeight() + "p" : "one quality"} is available for this video right now`); return; }
     const hs = ctl.qualities(), cur = LS.get("quality", "auto");
-    const s = sheet(`<h2>Quality</h2>${["auto", ...hs].map((h) => `<button class="opt ${String(cur) === String(h) ? "on" : ""}" data-h="${h}">${h === "auto" ? `Auto${ctl.currentHeight() ? ` (${ctl.currentHeight()}p)` : ""}` : h + "p"}${String(cur) === String(h) ? I.check : ""}</button>`).join("")}`);
+    const s = sheet(`<h2>Quality</h2><p class="muted" style="margin:-4px 4px 10px;font-size:13px">Playing ${ctl.currentHeight() ? ctl.currentHeight() + "p" : ""} (${ctl.mode === "hls" ? "iPhone player" : "web player"})</p>${["auto", ...hs].map((h) => `<button class="opt ${String(cur) === String(h) ? "on" : ""}" data-h="${h}">${h === "auto" ? `Auto${ctl.currentHeight() ? ` (${ctl.currentHeight()}p)` : ""}` : h + "p"}${String(cur) === String(h) ? I.check : ""}</button>`).join("")}`);
     s.el.addEventListener("click", (e) => {
       const b = e.target.closest("[data-h]"); if (!b) return;
       ctl.setQuality(b.dataset.h === "auto" ? "auto" : Number(b.dataset.h));
@@ -872,6 +872,7 @@ function viewSettings() {
     </div>
     <p class="group-label">Troubleshooting</p>
     <div class="group"><div class="item"><button class="link" id="diag">Run diagnostics</button></div></div>
+    <p class="muted" style="text-align:center;font-size:12px;margin:14px 0 0">NewTube build 8</p>
     <pre class="diag" id="diagout" hidden></pre>
     <p class="muted" style="max-width:720px;font-size:13px;margin:22px 4px">Unofficial web version inspired by NewTube and SmartTube. Not affiliated with YouTube or Google. Uses SponsorBlock and Return YouTube Dislike.</p>`;
 

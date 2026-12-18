@@ -1,7 +1,7 @@
 // Ad-free playback: asks YouTube for the raw streams (app clients that need no
 // extra tokens), builds a DASH manifest and plays it with Shaka through your Worker.
 // Falls back to a single 360p file, then to YouTube's embed player.
-import { yt, proxied, sponsorSegments, LS, workerUrl, workerVersion, verAtLeast, statsPing, auth } from "./api.js?v=7";
+import { yt, proxied, sponsorSegments, LS, workerUrl, workerVersion, verAtLeast, statsPing, auth } from "./api.js?v=8";
 
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -79,15 +79,24 @@ export async function mountPlayer(box, id, meta, { onSkip, onMode } = {}) {
   const ctl = {
     video, mode: "loading", shaka: null, pr: null, errors: [],
     qualities() {
+      if (this.mode === "hls") return [1080, 720, 480, 360];
       if (!this.shaka) return [];
       const hs = [...new Set(this.shaka.getVariantTracks().map((t) => t.height).filter(Boolean))];
       return hs.sort((a, b) => b - a);
     },
     currentHeight() {
+      if (this.mode !== "dash") return video.videoHeight || 0;
       const t = this.shaka && this.shaka.getVariantTracks().find((t) => t.active);
       return t ? t.height : 0;
     },
     setQuality(h) {
+      if (this.mode === "hls" && this._hlsUrl) {
+        LS.set("quality", h);
+        const at = video.currentTime, playing = !video.paused;
+        video.src = this._hlsSrc(this._hlsUrl);
+        video.addEventListener("loadedmetadata", () => { try { video.currentTime = at; } catch (_) {} if (playing) video.play().catch(() => {}); }, { once: true });
+        return;
+      }
       if (!this.shaka) return;
       if (h === "auto") { this.shaka.configure({ abr: { enabled: true } }); LS.set("quality", "auto"); return; }
       this.shaka.configure({ abr: { enabled: false } });
@@ -149,11 +158,17 @@ export async function mountPlayer(box, id, meta, { onSkip, onMode } = {}) {
   };
   const seekWhenReady = (at) => { if (at) video.addEventListener("loadedmetadata", () => { try { video.currentTime = at; } catch (_) {} }, { once: true }); };
 
+  // Worker 1.3+ lists the sharpest version first (so it starts in HD) and can cap the quality.
+  ctl._hlsSrc = (url) => {
+    const q = LS.get("quality", "auto");
+    return workerUrl() + "/hls?u=" + encodeURIComponent(url) + (q !== "auto" ? "&max=" + Number(q) : "");
+  };
   const playHls = async (url, at) => {
     await resetVideo();
     ctl.mode = "hls";
+    ctl._hlsUrl = url;
     video.onerror = () => recover("hls error " + ((video.error && video.error.code) || ""));
-    video.src = workerUrl() + "/hls?u=" + encodeURIComponent(url);
+    video.src = ctl._hlsSrc(url);
     seekWhenReady(at);
     video.play().catch(() => {});
     onMode && onMode("hls");

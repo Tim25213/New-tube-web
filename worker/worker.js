@@ -13,7 +13,7 @@
 //   ALLOWED_ORIGINS  e.g. "https://yourname.github.io" (comma-separated). Strongly recommended.
 //   TV_CLIENT_ID / TV_CLIENT_SECRET  override the YouTube TV sign-in client.
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 const YT = "https://www.youtube.com/youtubei/v1/";
 
 const CLIENTS = {
@@ -175,7 +175,8 @@ async function proxyHls(url, cors) {
     const list = /\.m3u8(\?|$)|\/api\/manifest\/hls_(variant|playlist)\//.test(abs);
     return `${self}/${list ? "hls" : "vp"}?u=${encodeURIComponent(abs)}`;
   };
-  const out = text.split("\n").map((line) => {
+  const lines = sortVariants(text.split("\n"), Number(url.searchParams.get("max")) || 0);
+  const out = lines.map((line) => {
     const l = line.trim();
     if (!l) return line;
     if (l.startsWith("#")) return line.replace(/URI="([^"]+)"/g, (_, u) => `URI="${wrap(u)}"`);
@@ -184,6 +185,29 @@ async function proxyHls(url, cors) {
   return new Response(out, {
     headers: { ...cors, "Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "private, max-age=30" },
   });
+}
+
+// In the main playlist, put the sharpest version first (iPhone starts with the first one,
+// then drops down only if the connection is too slow), and leave out anything above "max".
+function sortVariants(lines, max) {
+  if (!lines.some((l) => l.startsWith("#EXT-X-STREAM-INF"))) return lines;
+  const head = [], variants = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.startsWith("#EXT-X-STREAM-INF")) {
+      let j = i + 1;
+      while (j < lines.length && (!lines[j].trim() || lines[j].startsWith("#"))) j++;
+      const res = /RESOLUTION=\d+x(\d+)/.exec(l), bw = /[^-]BANDWIDTH=(\d+)/.exec(l);
+      variants.push({ inf: l, uri: lines[j] || "", h: res ? Number(res[1]) : 0, bw: bw ? Number(bw[1]) : 0 });
+      i = j;
+    } else head.push(l);
+  }
+  let keep = max ? variants.filter((v) => !v.h || v.h <= max) : variants;
+  if (!keep.length) keep = variants;
+  keep.sort((a, b) => b.h - a.h || b.bw - a.bw);
+  const out = head.filter((l) => l.trim());
+  for (const v of keep) out.push(v.inf, v.uri);
+  return out;
 }
 
 async function getTvCreds(env) {

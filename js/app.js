@@ -1,7 +1,7 @@
-import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast, workerVersion } from "./api.js?v=11";
-import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=11";
-import { mountPlayer, getPlayerResponse, reportWatch } from "./player.js?v=11";
-import { downloadOptions, downloadVideo } from "./download.js?v=11";
+import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast, workerVersion } from "./api.js?v=12";
+import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=12";
+import { mountPlayer, getPlayerResponse, reportWatch } from "./player.js?v=12";
+import { downloadOptions, downloadVideo } from "./download.js?v=12";
 
 {
 const $ = (s, el = document) => el.querySelector(s);
@@ -662,11 +662,10 @@ async function shortsBatch(state) {
     state.init = true;
     state.home = auth.signedIn ? [{ client: "web", withAuth: true }, { client: "tv", withAuth: true }] : [{ client: "web" }, { client: "tv" }];
     state.tokens = {};
-    const topics = [...store.list("history").slice(0, 40).map((h) => h.channel), ...store.list("subs").map((x) => x.title)].filter(Boolean);
+    const topics = [...store.list("history").slice(0, 60).map((h) => h.channel), ...store.list("subs").map((x) => x.title)].filter(Boolean);
     state.allTopics = [...new Set(topics)];
     state.topics = shuffle(state.allTopics);
     state.searchTok = {};
-    state.seeds = [];
   }
   const found = [];
   const add = (list) => found.push(...list);
@@ -680,16 +679,14 @@ async function shortsBatch(state) {
       state.tokens[key] = c && c !== state.tokens[key] ? c : "";
     } catch (_) { state.tokens[key] = ""; }
   }
-  for (let n = 0; found.length < 8 && state.seeds.length && n < 3; n++) {
-    try { add(collectShorts(await yt("next", { videoId: state.seeds.shift() }))); } catch (_) {}
-  }
-  for (let n = 0; found.length < 8 && n < 4; n++) {
+  // Each search adds at most 2, so one creator can't fill the feed.
+  for (let n = 0; found.length < 8 && n < 6; n++) {
     if (!state.topics.length) state.topics = shuffle(state.allTopics.length ? state.allTopics : ["shorts"]);
     const t = state.topics.shift();
     try {
       const tok = state.searchTok[t];
       const d = tok ? await yt("search", { continuation: tok }) : await yt("search", { query: t + " #shorts" });
-      add(collectShorts(d));
+      add(shuffle(collectShorts(d)).slice(0, 2));
       const c = collectItems(d).continuation;
       if (c && c !== tok) { state.searchTok[t] = c; state.topics.push(t); } else delete state.searchTok[t];
     } catch (_) {}
@@ -751,6 +748,23 @@ function viewShorts() {
     if (alive && left < 5 && emptyRuns < 3 && have.size) setTimeout(more, 300);
   };
 
+  // YouTube's player tells us whether it's playing; taps go by that, not a guess.
+  let ytState = -1, frameId = 0, stapTimer = 0;
+  const onMsg = (e) => {
+    if (!/^https:\/\/(www\.)?youtube(-nocookie)?\.com$/.test(e.origin || "")) return;
+    let d; try { d = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch (_) { return; }
+    if (!d || d.id !== frameId) return;
+    const st = d.event === "onStateChange" ? d.info : d.info && d.info.playerState;
+    if (typeof st !== "number") return;
+    ytState = st;
+    const tap = current && current.parentElement && current.parentElement.querySelector(".stap");
+    if (st === 1) {
+      paused = false;
+      if (tap) tap.style.pointerEvents = "auto"; // playing: our layer takes taps and swipes
+      if (shortsSound) send("unMute");
+    }
+  };
+  window.addEventListener("message", onMsg);
   const send = (func, args = []) => {
     try { current && current.contentWindow.postMessage(JSON.stringify({ event: "command", func, args }), "*"); } catch (_) {}
   };
@@ -766,14 +780,20 @@ function viewShorts() {
     // Starts by itself (muted, which iPhone allows), loops, and turns sound on if you've enabled it.
     box.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&mute=1&playsinline=1&controls=0&loop=1&playlist=${encodeURIComponent(id)}&rel=0&modestbranding=1&enablejsapi=1&origin=${origin}&widget_referrer=${origin}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" title="Short"></iframe><div class="stap"></div>`;
     current = $("iframe", box);
+    ytState = -1;
+    const myFrame = ++frameId;
+    const tap = $(".stap", box);
+    clearTimeout(stapTimer);
+    // If it hasn't started after a moment (iPhone blocked it), get our layer out of the way
+    // so your first tap lands on YouTube's own play button.
+    stapTimer = setTimeout(() => { if (frameId === myFrame && ytState !== 1 && tap) tap.style.pointerEvents = "none"; }, 2500);
     current.addEventListener("load", () => {
-      try { current.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*"); } catch (_) {}
-      [300, 1000, 2200].forEach((ms) => setTimeout(() => { if (currentId === id && !paused) { send("playVideo"); if (shortsSound) send("unMute"); } }, ms));
+      try { current.contentWindow.postMessage(JSON.stringify({ event: "listening", id: myFrame, channel: "widget" }), "*"); } catch (_) {}
+      [300, 1000, 2000].forEach((ms) => setTimeout(() => { if (currentId === id && !paused && ytState !== 1) send("playVideo"); }, ms));
     });
     markSeen(id);
     store.add("history", { id, title: $("h3", el).textContent, seconds: 0 }, 300);
     histT = setTimeout(async () => { reportWatch(id, 8, 0, await workerVersion()); }, 8000);
-    state.seeds.unshift(id);
     const left = [...wrap.children].length - [...wrap.children].indexOf(el);
     if (left < 5) more();
   };
@@ -784,9 +804,8 @@ function viewShorts() {
 
   wrap.addEventListener("click", (e) => {
     if (e.target.closest(".stap")) {
-      paused = !paused;
-      send(paused ? "pauseVideo" : "playVideo");
-      if (!paused && shortsSound) send("unMute");
+      if (ytState === 1) { paused = true; send("pauseVideo"); }
+      else { paused = false; send("playVideo"); if (shortsSound) send("unMute"); }
       return;
     }
     const b = e.target.closest("[data-act]"); if (!b) return;
@@ -809,7 +828,7 @@ function viewShorts() {
   });
 
   more();
-  cleanup = () => { alive = false; clearTimeout(histT); io.disconnect(); current = null; };
+  cleanup = () => { alive = false; clearTimeout(histT); clearTimeout(stapTimer); window.removeEventListener("message", onMsg); io.disconnect(); current = null; };
 }
 
 function viewSubs() {
@@ -904,7 +923,7 @@ function viewSettings() {
     </div>
     <p class="group-label">Troubleshooting</p>
     <div class="group"><div class="item"><button class="link" id="diag">Run diagnostics</button></div></div>
-    <p class="muted" style="text-align:center;font-size:12px;margin:14px 0 0">NewTube build 11</p>
+    <p class="muted" style="text-align:center;font-size:12px;margin:14px 0 0">NewTube build 12</p>
     <pre class="diag" id="diagout" hidden></pre>
     <p class="muted" style="max-width:720px;font-size:13px;margin:22px 4px">Unofficial web version inspired by NewTube and SmartTube. Not affiliated with YouTube or Google. Uses SponsorBlock and Return YouTube Dislike.</p>`;
 

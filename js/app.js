@@ -1,7 +1,7 @@
-import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast, workerVersion } from "./api.js?v=12";
-import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=12";
-import { mountPlayer, getPlayerResponse, reportWatch } from "./player.js?v=12";
-import { downloadOptions, downloadVideo } from "./download.js?v=12";
+import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast, workerVersion } from "./api.js?v=13";
+import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=13";
+import { mountPlayer, getPlayerResponse, reportWatch } from "./player.js?v=13";
+import { downloadOptions, downloadVideo } from "./download.js?v=13";
 
 {
 const $ = (s, el = document) => el.querySelector(s);
@@ -757,12 +757,8 @@ function viewShorts() {
     const st = d.event === "onStateChange" ? d.info : d.info && d.info.playerState;
     if (typeof st !== "number") return;
     ytState = st;
-    const tap = current && current.parentElement && current.parentElement.querySelector(".stap");
-    if (st === 1) {
-      paused = false;
-      if (tap) tap.style.pointerEvents = "auto"; // playing: our layer takes taps and swipes
-      if (shortsSound) send("unMute");
-    }
+    if (st === 1) { paused = false; if (shortsSound) send("unMute"); }
+    if (st === 2) paused = true;
   };
   window.addEventListener("message", onMsg);
   const send = (func, args = []) => {
@@ -778,15 +774,11 @@ function viewShorts() {
     paused = false;
     const box = $(".splayer", el);
     // Starts by itself (muted, which iPhone allows), loops, and turns sound on if you've enabled it.
-    box.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&mute=1&playsinline=1&controls=0&loop=1&playlist=${encodeURIComponent(id)}&rel=0&modestbranding=1&enablejsapi=1&origin=${origin}&widget_referrer=${origin}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" title="Short"></iframe><div class="stap"></div>`;
+    box.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&mute=1&playsinline=1&controls=0&loop=1&playlist=${encodeURIComponent(id)}&rel=0&modestbranding=1&enablejsapi=1&origin=${origin}&widget_referrer=${origin}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" title="Short"></iframe>`;
     current = $("iframe", box);
     ytState = -1;
     const myFrame = ++frameId;
-    const tap = $(".stap", box);
-    clearTimeout(stapTimer);
-    // If it hasn't started after a moment (iPhone blocked it), get our layer out of the way
-    // so your first tap lands on YouTube's own play button.
-    stapTimer = setTimeout(() => { if (frameId === myFrame && ytState !== 1 && tap) tap.style.pointerEvents = "none"; }, 2500);
+    // Nothing covers YouTube's player, so a single tap always reaches it.
     current.addEventListener("load", () => {
       try { current.contentWindow.postMessage(JSON.stringify({ event: "listening", id: myFrame, channel: "widget" }), "*"); } catch (_) {}
       [300, 1000, 2000].forEach((ms) => setTimeout(() => { if (currentId === id && !paused && ytState !== 1) send("playVideo"); }, ms));
@@ -803,11 +795,6 @@ function viewShorts() {
   }, { root: wrap, threshold: [0.6] });
 
   wrap.addEventListener("click", (e) => {
-    if (e.target.closest(".stap")) {
-      if (ytState === 1) { paused = true; send("pauseVideo"); }
-      else { paused = false; send("playVideo"); if (shortsSound) send("unMute"); }
-      return;
-    }
     const b = e.target.closest("[data-act]"); if (!b) return;
     const el = b.closest(".short"), id = el.dataset.id, url = `https://youtube.com/shorts/${id}`;
     if (b.dataset.act === "sound") {
@@ -923,7 +910,7 @@ function viewSettings() {
     </div>
     <p class="group-label">Troubleshooting</p>
     <div class="group"><div class="item"><button class="link" id="diag">Run diagnostics</button></div></div>
-    <p class="muted" style="text-align:center;font-size:12px;margin:14px 0 0">NewTube build 12</p>
+    <p class="muted" style="text-align:center;font-size:12px;margin:14px 0 0">NewTube build 13</p>
     <pre class="diag" id="diagout" hidden></pre>
     <p class="muted" style="max-width:720px;font-size:13px;margin:22px 4px">Unofficial web version inspired by NewTube and SmartTube. Not affiliated with YouTube or Google. Uses SponsorBlock and Return YouTube Dislike.</p>`;
 

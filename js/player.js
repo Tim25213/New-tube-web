@@ -1,7 +1,7 @@
 // Ad-free playback: asks YouTube for the raw streams (app clients that need no
 // extra tokens), builds a DASH manifest and plays it with Shaka through your Worker.
 // Falls back to a single 360p file, then to YouTube's embed player.
-import { yt, proxied, sponsorSegments, LS, workerUrl, workerVersion, verAtLeast, statsPing, auth } from "./api.js?v=10";
+import { yt, proxied, sponsorSegments, LS, workerUrl, workerVersion, verAtLeast, statsPing, auth } from "./api.js?v=11";
 
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 

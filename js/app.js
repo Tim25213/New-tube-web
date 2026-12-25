@@ -1,7 +1,7 @@
-import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast } from "./api.js?v=10";
-import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=10";
-import { mountPlayer, getPlayerResponse } from "./player.js?v=10";
-import { downloadOptions, downloadVideo } from "./download.js?v=10";
+import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast, workerVersion } from "./api.js?v=11";
+import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=11";
+import { mountPlayer, getPlayerResponse, reportWatch } from "./player.js?v=11";
+import { downloadOptions, downloadVideo } from "./download.js?v=11";
 
 {
 const $ = (s, el = document) => el.querySelector(s);
@@ -655,41 +655,46 @@ function collectShorts(data) {
   return out;
 }
 
+// Endless Shorts: your home feed first, then Shorts related to ones you just watched,
+// then Shorts from the channels you watch and subscribe to (rotating, page after page).
 async function shortsBatch(state) {
-  // Pull pages of your signed-in home feed and keep only the Shorts.
-  const found = [];
-  if (!state.sources) {
-    state.sources = auth.signedIn
-      ? [{ client: "web", withAuth: true }, { client: "tv", withAuth: true }]
-      : [{ client: "web", withAuth: false }, { client: "tv", withAuth: false }];
+  if (!state.init) {
+    state.init = true;
+    state.home = auth.signedIn ? [{ client: "web", withAuth: true }, { client: "tv", withAuth: true }] : [{ client: "web" }, { client: "tv" }];
     state.tokens = {};
+    const topics = [...store.list("history").slice(0, 40).map((h) => h.channel), ...store.list("subs").map((x) => x.title)].filter(Boolean);
+    state.allTopics = [...new Set(topics)];
+    state.topics = shuffle(state.allTopics);
+    state.searchTok = {};
+    state.seeds = [];
   }
-  for (let round = 0; round < 4 && found.length < 6; round++) {
-    let progressed = false;
-    for (const src of state.sources) {
-      const key = src.client;
-      if (state.tokens[key] === "") continue;
-      try {
-        const d = state.tokens[key]
-          ? await yt("browse", { continuation: state.tokens[key] }, src)
-          : await yt("browse", { browseId: "FEwhat_to_watch" }, src);
-        found.push(...collectShorts(d));
-        const c = collectItems(d).continuation;
-        state.tokens[key] = c && c !== state.tokens[key] ? c : "";
-        progressed = true;
-      } catch (e) { state.tokens[key] = ""; console.warn("shorts", key, e); }
-    }
-    if (!progressed) break;
+  const found = [];
+  const add = (list) => found.push(...list);
+  for (const src of state.home) {
+    const key = src.client;
+    if (state.tokens[key] === "") continue;
+    try {
+      const d = state.tokens[key] ? await yt("browse", { continuation: state.tokens[key] }, src) : await yt("browse", { browseId: "FEwhat_to_watch" }, src);
+      add(collectShorts(d));
+      const c = collectItems(d).continuation;
+      state.tokens[key] = c && c !== state.tokens[key] ? c : "";
+    } catch (_) { state.tokens[key] = ""; }
   }
-  if (found.length < 3 && !state.searched) {
-    // Not enough Shorts in your feed yet: fill up from Shorts on topics you watch.
-    state.searched = true;
-    const topics = store.list("history").slice(0, 3).map((h) => h.channel).filter(Boolean);
-    for (const q of topics.length ? topics : ["shorts"]) {
-      try { found.push(...collectShorts(await yt("search", { query: q + " #shorts" }))); } catch (_) {}
-    }
+  for (let n = 0; found.length < 8 && state.seeds.length && n < 3; n++) {
+    try { add(collectShorts(await yt("next", { videoId: state.seeds.shift() }))); } catch (_) {}
   }
-  return found;
+  for (let n = 0; found.length < 8 && n < 4; n++) {
+    if (!state.topics.length) state.topics = shuffle(state.allTopics.length ? state.allTopics : ["shorts"]);
+    const t = state.topics.shift();
+    try {
+      const tok = state.searchTok[t];
+      const d = tok ? await yt("search", { continuation: tok }) : await yt("search", { query: t + " #shorts" });
+      add(collectShorts(d));
+      const c = collectItems(d).continuation;
+      if (c && c !== tok) { state.searchTok[t] = c; state.topics.push(t); } else delete state.searchTok[t];
+    } catch (_) {}
+  }
+  return shuffle(found);
 }
 
 let shortsSound = false; // iPhone only lets sound start after a tap
@@ -697,7 +702,10 @@ function viewShorts() {
   view.innerHTML = `<div class="shorts" id="shorts"><div class="short"><div class="spinner"></div></div></div>`;
   const wrap = $("#shorts");
   const state = {}, have = new Set();
-  let current = null, currentId = "", loading = false, alive = true, done = false;
+  const seenRecently = new Set(LS.get("shortsSeen", []));
+  const markSeen = (id) => { const l = LS.get("shortsSeen", []).filter((x) => x !== id); l.unshift(id); LS.set("shortsSeen", l.slice(0, 600)); };
+  let current = null, currentId = "", loading = false, alive = true, emptyRuns = 0, paused = false, histT = 0;
+  const origin = encodeURIComponent(location.origin);
 
   const slide = (v) => `<section class="short" data-id="${esc(v.id)}">
       <div class="splayer" style="background-image:url('${esc(v.thumb || ytThumb(v.id))}')"></div>
@@ -712,45 +720,62 @@ function viewShorts() {
       </div></section>`;
 
   const more = async () => {
-    if (loading || done) return;
+    if (loading || !alive) return;
     loading = true;
     try {
-      const items = (await shortsBatch(state)).filter((v) => !have.has(v.id));
+      let items = [];
+      for (let tries = 0; tries < 3 && !items.length; tries++) {
+        const batch = (await shortsBatch(state)).filter((v) => !have.has(v.id));
+        // Prefer Shorts you haven't seen before; only reuse old ones if there's nothing new.
+        items = batch.filter((v) => !seenRecently.has(v.id));
+        if (!items.length && tries === 2) items = batch;
+      }
       if (!alive) return;
+      if (!items.length) emptyRuns++; else emptyRuns = 0;
       if (!items.length && !have.size) {
-        wrap.innerHTML = `<div class="short"><div class="empty" style="color:#fff"><h2>No Shorts yet</h2><p>Your recommendations didn't include any Shorts. Watch a few and check back.</p></div></div>`;
-        done = true;
-      } else if (!items.length) done = true;
+        wrap.innerHTML = `<div class="short"><div class="empty" style="color:#fff"><h2>No Shorts yet</h2><p>Watch a few videos and check back.</p></div></div>`;
+        loading = false;
+        return;
+      }
       if (!have.size) wrap.innerHTML = "";
       items.forEach((v) => have.add(v.id));
       wrap.insertAdjacentHTML("beforeend", items.map(slide).join(""));
       wrap.querySelectorAll(".short:not([data-seen])").forEach((el) => { el.dataset.seen = "1"; io.observe(el); });
     } catch (e) {
-      if (!have.size) wrap.innerHTML = `<div class="short">${errorBox(e, () => { done = false; more(); })}</div>`;
+      if (!have.size) wrap.innerHTML = `<div class="short">${errorBox(e, () => more())}</div>`;
     }
     loading = false;
+    // Keep at least 5 ready below the one you're on.
+    const el = wrap.querySelector(`[data-id="${CSS.escape(currentId)}"]`);
+    const left = el ? [...wrap.children].length - [...wrap.children].indexOf(el) : 0;
+    if (alive && left < 5 && emptyRuns < 3 && have.size) setTimeout(more, 300);
   };
 
-  const play = async (el) => {
+  const send = (func, args = []) => {
+    try { current && current.contentWindow.postMessage(JSON.stringify({ event: "command", func, args }), "*"); } catch (_) {}
+  };
+
+  const play = (el) => {
     const id = el.dataset.id;
     if (id === currentId) return;
-    if (current) { try { current.destroy(); } catch (_) {} current = null; }
+    clearTimeout(histT);
     wrap.querySelectorAll(".splayer").forEach((p) => { if (p.closest(".short") !== el) p.innerHTML = ""; });
     currentId = id;
+    paused = false;
     const box = $(".splayer", el);
-    box.innerHTML = `<div class="spin"><div class="spinner"></div></div>`;
-    const c = await mountPlayer(box, id, { title: $("h3", el).textContent });
-    if (!alive || currentId !== id) { c.destroy(); return; }
-    current = c;
-    c.video.controls = false;
-    c.video.loop = true;
-    c.video.muted = !shortsSound;
-    c.video.play().catch(() => { c.video.muted = true; shortsSound = false; c.video.play().catch(() => {}); });
-    c.video.addEventListener("click", () => { if (c.video.paused) c.video.play().catch(() => {}); else c.video.pause(); });
-    store.add("history", { id, title: $("h3", el).textContent, seconds: Number((c.pr && c.pr.videoDetails || {}).lengthSeconds) || 0 }, 300);
-    // Keep a few ahead loaded
+    // Starts by itself (muted, which iPhone allows), loops, and turns sound on if you've enabled it.
+    box.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&mute=1&playsinline=1&controls=0&loop=1&playlist=${encodeURIComponent(id)}&rel=0&modestbranding=1&enablejsapi=1&origin=${origin}&widget_referrer=${origin}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" title="Short"></iframe><div class="stap"></div>`;
+    current = $("iframe", box);
+    current.addEventListener("load", () => {
+      try { current.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*"); } catch (_) {}
+      [300, 1000, 2200].forEach((ms) => setTimeout(() => { if (currentId === id && !paused) { send("playVideo"); if (shortsSound) send("unMute"); } }, ms));
+    });
+    markSeen(id);
+    store.add("history", { id, title: $("h3", el).textContent, seconds: 0 }, 300);
+    histT = setTimeout(async () => { reportWatch(id, 8, 0, await workerVersion()); }, 8000);
+    state.seeds.unshift(id);
     const left = [...wrap.children].length - [...wrap.children].indexOf(el);
-    if (left < 4) more();
+    if (left < 5) more();
   };
 
   const io = new IntersectionObserver((es) => {
@@ -758,11 +783,18 @@ function viewShorts() {
   }, { root: wrap, threshold: [0.6] });
 
   wrap.addEventListener("click", (e) => {
+    if (e.target.closest(".stap")) {
+      paused = !paused;
+      send(paused ? "pauseVideo" : "playVideo");
+      if (!paused && shortsSound) send("unMute");
+      return;
+    }
     const b = e.target.closest("[data-act]"); if (!b) return;
     const el = b.closest(".short"), id = el.dataset.id, url = `https://youtube.com/shorts/${id}`;
     if (b.dataset.act === "sound") {
       shortsSound = !shortsSound;
-      if (current && current.video) { current.video.muted = !shortsSound; current.video.play().catch(() => {}); }
+      send(shortsSound ? "unMute" : "mute");
+      if (shortsSound) { send("setVolume", [100]); send("playVideo"); }
       wrap.querySelectorAll('[data-act="sound"]').forEach((x) => { x.innerHTML = shortsSound ? I.vol : I.mute; });
     }
     if (b.dataset.act === "dl") openDownload(id, $("h3", el).textContent);
@@ -777,7 +809,7 @@ function viewShorts() {
   });
 
   more();
-  cleanup = () => { alive = false; io.disconnect(); if (current) current.destroy(); };
+  cleanup = () => { alive = false; clearTimeout(histT); io.disconnect(); current = null; };
 }
 
 function viewSubs() {
@@ -872,7 +904,7 @@ function viewSettings() {
     </div>
     <p class="group-label">Troubleshooting</p>
     <div class="group"><div class="item"><button class="link" id="diag">Run diagnostics</button></div></div>
-    <p class="muted" style="text-align:center;font-size:12px;margin:14px 0 0">NewTube build 10</p>
+    <p class="muted" style="text-align:center;font-size:12px;margin:14px 0 0">NewTube build 11</p>
     <pre class="diag" id="diagout" hidden></pre>
     <p class="muted" style="max-width:720px;font-size:13px;margin:22px 4px">Unofficial web version inspired by NewTube and SmartTube. Not affiliated with YouTube or Google. Uses SponsorBlock and Return YouTube Dislike.</p>`;
 

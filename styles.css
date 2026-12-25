@@ -302,3 +302,5 @@ body.in-shorts main { padding: 0; max-width: none; }
 .actions { flex-wrap: wrap; overflow: visible; }
 .title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .title-row .large-title { margin-right: auto; }
+.stap { position: absolute; inset: 0; z-index: 1; background: transparent; }
+.sinfo, .sbtns { z-index: 2; }

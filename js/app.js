@@ -1,7 +1,7 @@
-import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast } from "./api.js?v=9";
-import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=9";
-import { mountPlayer, getPlayerResponse } from "./player.js?v=9";
-import { downloadOptions, downloadVideo } from "./download.js?v=9";
+import { yt, auth, LS, workerUrl, ping, dislikes, ApiError, locale, verAtLeast } from "./api.js?v=10";
+import { collectItems, parseNext, parseComments, parseChannel, text, findKey, bestThumb, agoSeconds, fmtDuration, parseDuration, ytThumb } from "./parse.js?v=10";
+import { mountPlayer, getPlayerResponse } from "./player.js?v=10";
+import { downloadOptions, downloadVideo } from "./download.js?v=10";
 
 {
 const $ = (s, el = document) => el.querySelector(s);
@@ -414,7 +414,7 @@ function viewWatch(id) {
     onSkip: (cat) => toast(`Skipped ${String(cat).replace("_", " ")}`),
     onMode: (mode, why) => {
       if (mode === "recovering") toast("Reconnecting…");
-      if (mode === "embed") {
+      if (mode === "embed" && why !== "youtube-only") {
         const n = document.createElement("div");
         n.className = "note";
         n.textContent = why === "live"
@@ -872,7 +872,7 @@ function viewSettings() {
     </div>
     <p class="group-label">Troubleshooting</p>
     <div class="group"><div class="item"><button class="link" id="diag">Run diagnostics</button></div></div>
-    <p class="muted" style="text-align:center;font-size:12px;margin:14px 0 0">NewTube build 9</p>
+    <p class="muted" style="text-align:center;font-size:12px;margin:14px 0 0">NewTube build 10</p>
     <pre class="diag" id="diagout" hidden></pre>
     <p class="muted" style="max-width:720px;font-size:13px;margin:22px 4px">Unofficial web version inspired by NewTube and SmartTube. Not affiliated with YouTube or Google. Uses SponsorBlock and Return YouTube Dislike.</p>`;
 

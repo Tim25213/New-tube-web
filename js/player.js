@@ -1,7 +1,7 @@
 // Ad-free playback: asks YouTube for the raw streams (app clients that need no
 // extra tokens), builds a DASH manifest and plays it with Shaka through your Worker.
 // Falls back to a single 360p file, then to YouTube's embed player.
-import { yt, proxied, sponsorSegments, LS, workerUrl, workerVersion, verAtLeast, statsPing, auth } from "./api.js?v=9";
+import { yt, proxied, sponsorSegments, LS, workerUrl, workerVersion, verAtLeast, statsPing, auth } from "./api.js?v=10";
 
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -46,6 +46,31 @@ export async function getPlayerResponse(id, order = ["vr", "ios"]) {
   }
   return { pr: errors.pr || null, client: null, errors };
 }
+
+// Record a watch on your YouTube account (Worker 1.2+), so recommendations keep updating.
+export async function reportWatch(id, seconds, dur, wv) {
+  if (!auth.signedIn || !verAtLeast(wv, "1.2.0")) return null;
+  try {
+    const tp = await yt("player", { videoId: id, contentCheckOk: true, racyCheckOk: true }, { client: "tv", withAuth: true });
+    const pt = tp && tp.playbackTracking;
+    const base = pt && pt.videostatsPlaybackUrl && pt.videostatsPlaybackUrl.baseUrl;
+    if (!base) return false;
+    const cpn = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"[b & 63]).join("");
+    const u = new URL(base); u.searchParams.set("ver", "2"); u.searchParams.set("cpn", cpn);
+    const ok = await statsPing(u.toString());
+    const wt = pt.videostatsWatchtimeUrl && pt.videostatsWatchtimeUrl.baseUrl;
+    if (wt) {
+      const w = new URL(wt); const t = String(Math.floor(seconds || 10));
+      const len = String(dur || Number((tp.videoDetails || {}).lengthSeconds) || 0);
+      for (const [k, v] of [["ver", "2"], ["cpn", cpn], ["st", "0"], ["et", t], ["cmt", t], ["len", len]]) w.searchParams.set(k, v);
+      statsPing(w.toString()).catch(() => {});
+    }
+    return ok;
+  } catch (e) { console.warn("history", e); return false; }
+}
+
+// For now NewTube always uses YouTube's own player. Set this to false to bring back the ad-free player.
+export const YOUTUBE_ONLY = true;
 
 export function buildMpd(sd, durationSec) {
   const fmts = (sd.adaptiveFormats || []).filter((f) => f.url && f.initRange && f.indexRange && !f.drmFamilies);
@@ -125,6 +150,7 @@ export async function mountPlayer(box, id, meta, { onSkip, onMode } = {}) {
       try { savePos(); } catch (_) {}
       clearInterval(this._iv);
       clearInterval(this._wd);
+      clearTimeout(this._rt);
       if (this.shaka) this.shaka.destroy();
       video.removeAttribute("src");
       try { video.load(); } catch (_) {}
@@ -153,6 +179,13 @@ export async function mountPlayer(box, id, meta, { onSkip, onMode } = {}) {
     box.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&playsinline=1&rel=0&enablejsapi=0&origin=${origin}&widget_referrer=${origin}&start=${Math.floor(at || 0)}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen title="Video player"></iframe>`;
     onMode && onMode("embed", why);
   };
+
+  if (YOUTUBE_ONLY) {
+    embed("youtube-only", start);
+    // Still save it to your YouTube history after 15 seconds, so recommendations keep updating.
+    ctl._rt = setTimeout(async () => { ctl.historyOk = await reportWatch(id, 15, 0, await workerVersion()); }, 15000);
+    return ctl;
+  }
 
   // Order of players: native HLS (Apple, needs Worker 1.1+) -> Shaka DASH -> 360p file -> YouTube embed.
   const wv = await workerVersion();
@@ -269,23 +302,9 @@ export async function mountPlayer(box, id, meta, { onSkip, onMode } = {}) {
   // After 10 seconds of real playback, record the watch on your YouTube account (Worker 1.2+).
   let reported = false;
   const report = async () => {
-    if (reported || !auth.signedIn || !verAtLeast(wv, "1.2.0")) return;
+    if (reported) return;
     reported = true;
-    try {
-      const tp = await yt("player", { videoId: id, contentCheckOk: true, racyCheckOk: true }, { client: "tv", withAuth: true });
-      const pt = tp && tp.playbackTracking;
-      const base = pt && pt.videostatsPlaybackUrl && pt.videostatsPlaybackUrl.baseUrl;
-      if (!base) return;
-      const cpn = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"[b & 63]).join("");
-      const u = new URL(base); u.searchParams.set("ver", "2"); u.searchParams.set("cpn", cpn);
-      ctl.historyOk = await statsPing(u.toString());
-      const wt = pt.videostatsWatchtimeUrl && pt.videostatsWatchtimeUrl.baseUrl;
-      if (wt) {
-        const w = new URL(wt); const t = Math.floor(video.currentTime || 10).toString();
-        for (const [k, v] of [["ver", "2"], ["cpn", cpn], ["st", "0"], ["et", t], ["cmt", t], ["len", String(dur || 0)]]) w.searchParams.set(k, v);
-        statsPing(w.toString()).catch(() => {});
-      }
-    } catch (e) { console.warn("history", e); }
+    ctl.historyOk = await reportWatch(id, video.currentTime || 10, dur, wv);
   };
   let played = 0;
   video.addEventListener("timeupdate", () => { if (!video.paused && ++played > 40) report(); });
